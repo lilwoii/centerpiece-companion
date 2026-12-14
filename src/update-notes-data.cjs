@@ -1,5 +1,6 @@
 // Ship a matching entry with every release. Text is bundled with the app, never downloaded as HTML.
 module.exports = Object.freeze({
+  "0.3.0-preview.61": Object.freeze(["Fixed settings recovery when plugins are stuck on the keyboard."]),
   "0.3.0-preview.60": Object.freeze(["Fixed bugs affecting saved settings and keyboard startup recovery."]),
   "0.3.0-preview.59": Object.freeze(["Fixed bugs affecting keyboard setup and display slot recovery."]),
   "0.3.0-preview.58": Object.freeze(["Fixed various bugs and improved reliability."]),

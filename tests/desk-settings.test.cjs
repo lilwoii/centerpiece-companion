@@ -16,3 +16,45 @@ test('UTF-8 BOM settings load without resetting saved choices',t=>{const f=fixtu
 
 test('recovery preserves invalid UTF-8 bytes exactly',t=>{const f=fixture(t),store=f.open(),c=f.validate(defaults());store.backup(JSON.stringify(c));const damaged=Buffer.from([0xff,0xfe,0,123]);fs.writeFileSync(f.file,damaged);store.load(c);assert.equal(store.recovered,true);const archive=fs.readdirSync(f.dir).find(n=>n.includes('.corrupt-'));assert.deepEqual(fs.readFileSync(path.join(f.dir,archive)),damaged);});
 test('failed corruption archive keeps original untouched and setup paused',t=>{const f=fixture(t),store=f.open(),c=f.validate(defaults());store.backup(JSON.stringify(c));fs.writeFileSync(f.file,'{broken');const write=fs.writeFileSync;fs.writeFileSync=(file,...args)=>{if(String(file).includes('.corrupt-'))throw Object.assign(Error('disk full'),{code:'ENOSPC'});return write(file,...args);};try{store.load(c);}finally{fs.writeFileSync=write;}assert.match(store.error,/preserved/);assert.equal(store.recovered,false);assert.equal(fs.readFileSync(f.file,'utf8'),'{broken');});
+
+test('blocked import preserves original bytes, then permits live settings after restart',t=>{
+ const f=fixture(t),store=f.open(),bad=Buffer.from([0xff,0,123]),c=f.validate(defaults());
+ fs.writeFileSync(f.file,bad);store.load(c);assert.ok(store.error);
+ c.widget.type='spotify';store.repair(c);
+ const archive=fs.readdirSync(f.dir).find(n=>n.includes('.corrupt-'));
+ assert.deepEqual(fs.readFileSync(path.join(f.dir,archive)),bad);
+ assert.throws(()=>store.save(defaults()));assert.throws(()=>store.repair(defaults()));
+ const reopened=f.open();assert.deepEqual(reopened.load(defaults()),c);assert.equal(reopened.error,'');
+ reopened.save({...c,stripEnabled:false});assert.equal(f.open().load(defaults()).stripEnabled,false);
+});
+test('manual recovery can restore a valid backup after schema rejection',t=>{
+ const f=fixture(t),store=f.open(),c=f.validate(defaults());c.widget.type='market';
+ store.backup(JSON.stringify(c));fs.writeFileSync(f.file,'{"slots":[]}');store.load(defaults());
+ assert.ok(store.error);store.repair(store.latestBackup().config);
+ assert.deepEqual(f.open().load(defaults()),c);
+});
+test('repair refuses invalid replacements, changed originals and unreadable paths',t=>{
+ const f=fixture(t),store=f.open();fs.writeFileSync(f.file,'{');store.load(defaults());
+ assert.throws(()=>store.repair({slots:[]}));fs.writeFileSync(f.file,'new');
+ assert.throws(()=>store.repair(defaults()),/changed/);assert.equal(fs.readFileSync(f.file,'utf8'),'new');
+ const unreadable=new DeskSettings(f.dir,f.validate);unreadable.load(defaults());assert.throws(()=>unreadable.repair(defaults()));
+});
+test('valid configurations over the old 8 MiB read limit open normally',t=>{
+ const f=fixture(t),c=f.validate(defaults());fs.writeFileSync(f.file,JSON.stringify(c)+' '.repeat(8*1024*1024));
+ const store=f.open();assert.deepEqual(store.load(null),c);assert.equal(store.error,'');
+});
+
+test('recovery dialog defaults to cancel and requires confirmation before starting fresh',async t=>{
+ const f=fixture(t),settings=f.open();fs.writeFileSync(f.file,'{');settings.load(defaults());
+ const source=fs.readFileSync(path.join(__dirname,'../src/main.cjs'),'utf8');
+ let invoke,restarts=0,quits=0;
+ const choices=[0,1,0,1,1];
+ require('node:vm').runInNewContext(source.slice(source.indexOf('function restartWithSettings'),source.indexOf("handle('test-display-sleep'")),{
+  handle:(name,fn)=>{if(name==='config-backup')invoke=fn;},desk:{settings,settingsError:settings.error,editor:{}},
+  quitting:false,setupBusy:false,keyboardOperations:new Set(),win:{},process:{argv:['app','--background']},
+  require:name=>require('../src/'+name),app:{relaunch:opts=>{assert.equal(opts.args.length,0);restarts++;},quit:()=>quits++},
+  dialog:{showMessageBox:async(win,opts)=>{assert.equal(opts.defaultId,0);assert.equal(opts.cancelId,0);return {response:choices.shift()};}}
+ });
+ await invoke('repair');await invoke('repair');assert.equal(restarts,0);assert.equal(fs.readFileSync(f.file,'utf8'),'{');
+ await invoke('repair');assert.equal(restarts,1);assert.equal(quits,1);assert.deepEqual(f.open().load(null),f.validate(defaults()));
+});

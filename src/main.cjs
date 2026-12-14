@@ -30,7 +30,7 @@ let setupBusy=false, setupPlan=null, automaticSetupTimer, automaticSetupSuspende
 function suspendAutomaticSetup(){automaticSetupSuspended=true;clearInterval(automaticSetupTimer);automaticSetupTimer=null;}
 const updateNotes=new(require('./update-notes.cjs').UpdateNotes)({directory:app.getPath('userData'),version:app.getVersion()});
 let desk, lockTimer, lockBusy=false, appliedAppearance='';
-function deskState(){if(desk){state.desk=desk.view();if(desk.settingsError)state.error=desk.settingsError;}if(profiles)state.profiles=profiles.view();}
+function deskState(){if(desk){state.desk=desk.view();state.settingsBlocked=!!desk.settingsError;if(desk.settingsError)state.error=desk.settingsError;}if(profiles)state.profiles=profiles.view();}
 function updateNavigation(){
  navigation.plugins=[{id:'strip',name:'Keyboard strip',actions:desk.config.slots.map((s,i)=>({id:['previous','toggle','next','fourth','fifth'][i],label:s?`${desk.view().catalog.find(p=>p.id===s.plugin).name} · ${desk.view().catalog.find(p=>p.id===s.plugin).actions.find(a=>a.id===s.action).label}`:'Empty position'}))}];
  navigation.category=0;navigation.action=Math.min(navigation.action,desk.config.slots.length-1);state.navigation=navigation.selection();
@@ -208,7 +208,29 @@ if(desk.settingsError)suspendAutomaticSetup();if(desk.settings?.warning)state.fe
     },autoAllowed);
     sleepService=new(require('./sleep-service.cjs').SleepService)({getIdleSeconds:()=>desk.system.request('input-idle'),setPaused:value=>strip.setSleepPaused(value),run:fn=>displayTasks.run(fn),onError:error=>{state.error='Display sleep: '+error.message;send();}});
     desk.system.on('activity',()=>sleepService.activity());
+    function restartWithSettings(config){
+      if(quitting||setupBusy||desk.editor.busy||keyboardOperations.size)throw Error('Wait for the current operation to finish and try again.');
+      desk.settings.repair(config);
+      app.relaunch({args:process.argv.slice(1).filter(arg=>arg!=='--background')});
+      app.quit();
+      return {message:'Settings saved. Restarting Companion…'};
+    }
     handle('config-backup',async action=>{
+      if(action==='repair'){
+        if(!desk.settingsError)throw Error('Settings are already loaded.');
+        if(desk.settings.raw===null)throw Error('Cannot read the original file safely. Check folder permissions and available space, then restart Companion.');
+        let candidate;
+        try{candidate=desk.settings.latestBackup();}catch(error){if(error.code!=='ENOENT')throw error;}
+        const buttons=['Cancel',...(candidate?['Restore local backup']:[]),'Start fresh'];
+        const choice=await dialog.showMessageBox(win,{type:'warning',buttons,defaultId:0,cancelId:0,
+          title:'Recover Companion settings',message:candidate?'Restore the newest valid local backup?':'No valid local backup was found.',
+          detail:'Start fresh resets your Companion plugins, widgets and appearance to defaults. To use an exported configuration instead, cancel and choose Import configuration. Companion will keep a copy of the original file and restart. Installed skins and account sign-ins are kept.'});
+        if(choice.response===1&&candidate)return restartWithSettings(candidate.config);
+        if(choice.response!==buttons.length-1)return {message:'Canceled. Original settings kept.'};
+        const confirm=await dialog.showMessageBox(win,{type:'warning',buttons:['Cancel','Reset display settings'],defaultId:0,cancelId:0,message:'Replace your Companion display settings with defaults and restart?'});
+        if(confirm.response!==1)return {message:'Canceled. Original settings kept.'};
+        return restartWithSettings(require('./workspace.cjs').defaults());
+      }
       const backup=require('./config-backup.cjs'),validate=c=>desk.validate(c);
       if(action==='export'){
         if(desk.settingsError)throw Error(desk.settingsError);
@@ -224,6 +246,7 @@ if(desk.settingsError)suspendAutomaticSetup();if(desk.settings?.warning)state.fe
       const confirmed=await dialog.showMessageBox(win,{type:'question',buttons:['Cancel','Restore configuration'],defaultId:0,cancelId:0,title:'Restore saved configuration?',message:'Replace your current Companion display settings?',detail:'Your current settings will be backed up first. Keyboard mappings, installed skins and account sign-ins will not be replaced.'});
       if(quitting)throw Error('Companion is closing. Reopen it before importing a configuration.');
       if(confirmed.response!==1)return{message:'Import canceled. Current settings kept.'};
+      if(desk.settingsError)return restartWithSettings(config);
       if(profiles?.data.enabled)throw Error('Turn off automatic profiles before importing a configuration.');
       desk.save(config);cancelSleepStartup();leaveMode();updateNavigation();appliedAppearance='';youtubeMusic.target=config.youtubeMusicTarget;youtubeMusic.source=config.youtubeMusicSource;send();
       try{if(config.sleepMinutes===null)await sleepService.close();else await sleepService.configure(config.sleepMinutes);await syncAppearance();}catch(error){return{message:'Configuration saved and previous settings backed up. Keyboard apply needs retry: '+error.message};}
@@ -385,6 +408,7 @@ if(desk.settingsError)suspendAutomaticSetup();if(desk.settings?.warning)state.fe
     handle('copy-setup-report',()=>{if(!state.setupReport)throw Error('Run Check setup first.');clipboard.writeText(JSON.stringify(state.setupReport,null,2));return true;});
     const setupReview=plan=>({token:plan.id,pending:plan.pending,retryIncomplete:plan.prior?.setupInProgress===true,shortcuts:plan.includeWidget?['L1 + P','L1 + /']:['L1 + P'],layerCount:plan.map.layers.length,displaySlots:plan.ownedSlots,preservedOverlaySlots:plan.preservedSlots,replacementSlots:plan.replacementSlots||[],automaticReplacement:plan.automaticReplacement===true});
     async function setupOperation(action, initialize=false){
+      if(desk.settingsError)throw Error(desk.settingsError);
       if(quitting)throw Error('The companion is closing. Open it again before starting keyboard setup.');
       if(setupBusy||desk.editor.busy||keyboardOperations.size)throw Error('Wait for the current keyboard operation.');
       let completeSetup;setupFinished=new Promise(resolve=>{completeSetup=resolve;});
